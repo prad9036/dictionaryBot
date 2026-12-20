@@ -25,3 +25,9 @@ questions, quiz or question, option or options arrays, and correct or answer
 as exact option text or a one-based number. Verify numeric indexing against a
 live sample before relying on scores. Failed requests and unrecognized sets
 offer retry and local practice.
+
+For vocabulary tests, tap the word most closely related to all three clues.
+Practice uses definitions. /stats shows quiz status counts, lifetime and
+rolling seven-day accuracy, and results by test and difficulty. Each answer
+counts once. Practice contributes to overall accuracy and has its own test
+row, but has no difficulty level.

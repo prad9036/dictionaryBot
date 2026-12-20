@@ -85,16 +85,56 @@ def buttons(items, width=2):
 
 
 def menu():
-    return "Choose a vocabulary test\n\n/stats · Overall score\n/history · Recent attempts\n/quiz · Start or resume", buttons([(a.upper(), "area:"+a) for a in AREAS], 3) + [
+    return "Choose a vocabulary test\n\n/stats · Your progress\n/history · Recent attempts\n/quiz · Start or resume", buttons([(a.upper(), "area:"+a) for a in AREAS], 3) + [
         [("Practice · 5 questions", "practice")]]
 
 
-def history(db, user, stats):
+def accuracy(right, total):
+    return f"{right}/{total} ({right/total:.0%})" if total else "0/0"
+
+
+def stats(db, user):
+    states = dict(db.execute("SELECT state, count(*) FROM rounds WHERE user=? GROUP BY state",
+                             (user,)))
+    rows = db.execute("""
+        SELECT r.title, count(*), sum(a.correct),
+               sum(a.answered >= datetime('now', '-7 days')),
+               sum(a.correct AND a.answered >= datetime('now', '-7 days'))
+        FROM rounds r JOIN answers a ON r.id=a.round_id
+        WHERE r.user=? GROUP BY r.title ORDER BY r.title
+    """, (user,))
+    total = right = recent = recent_right = 0
+    tests, levels = {}, {}
+    for title, count, score, week, week_score in rows:
+        total += count
+        right += score
+        recent += week
+        recent_right += week_score
+        test, _, level = title.partition(" · Level ")
+        for group, key in ((tests, test), (levels, level)):
+            if key:
+                hits, attempts = group.get(key, (0, 0))
+                group[key] = hits + score, attempts + count
+
+    lines = ["Your progress",
+             f"{states.get('finished', 0)} completed · {states.get('active', 0)} active · "
+             f"{states.get('cancelled', 0)} cancelled",
+             "", f"All attempts · {accuracy(right, total)} correct"]
+    if not total:
+        return "\n".join(lines + ["Answer a question with /quiz to see your accuracy."]), []
+    lines.extend([f"{total-right} incorrect",
+                  "Last 7 days · " + (accuracy(recent_right, recent) if recent else "No answers"),
+                  "", "By test"])
+    lines.extend(f"{name} · {accuracy(*counts)}" for name, counts in tests.items())
+    if levels:
+        lines.extend(["", "By difficulty · tests only"])
+        lines.extend(f"Level {n} · {accuracy(*levels[n])}" for n in LEVELS if n in levels)
+    lines.extend(["", "/history · Recent attempts"])
+    return "\n".join(lines), []
+
+
+def history(db, user):
     query = """FROM rounds r LEFT JOIN answers a ON r.id=a.round_id WHERE r.user=?"""
-    if stats:
-        total, right, done = db.execute("""SELECT count(a.choice), coalesce(sum(a.correct),0),
-            count(DISTINCT CASE WHEN state='finished' THEN r.id END) """ + query, (user,)).fetchone()
-        return f"{done} completed quizzes\n{right}/{total} correct across all attempts", []
     rows = db.execute("SELECT started,title,state,coalesce(sum(correct),0),count(choice) " +
                       query + " GROUP BY r.id ORDER BY r.id DESC LIMIT 10", (user,))
     return "\n".join(f"{date[:16]} UTC · {title} · {state} · {score}/{n} answered"
@@ -102,8 +142,10 @@ def history(db, user, stats):
 
 
 def handle(db, user, action):
-    if action in ("/stats", "/history"):
-        return history(db, user, action == "/stats")
+    if action == "/stats":
+        return stats(db, user)
+    if action == "/history":
+        return history(db, user)
     row = db.execute("""SELECT id,title,questions FROM rounds
                         WHERE user=? AND state='active'""", (user,)).fetchone()
     if action == "/cancel":
@@ -149,6 +191,8 @@ def handle(db, user, action):
             db.execute("UPDATE rounds SET state='finished' WHERE id=?", (rid,))
             return feedback + f"{title}\nFinal score · {score}/{pos}", [[("New quiz", "menu")]]
         clue, options, correct = questions[pos]
+    if title != "Practice":
+        clue = f"Tap the word most closely related to all three clues.\n\n{clue}"
     return (feedback + f"{title} · {pos+1}/{len(questions)}\n\n{clue}\n\n/cancel to change test",
             buttons([(label, f"answer:{rid}:{pos}:{i}") for i,label in enumerate(options)], 1))
 
