@@ -100,26 +100,60 @@ def buttons(items, width=2):
     return [items[i:i+width] for i in range(0, len(items), width)]
 
 
-def menu():
+def dashboard(db, user):
+    total, right, saved, pending, active = db.execute("""
+        SELECT count(*), coalesce(sum(a.correct),0),
+            (SELECT count(*) FROM cards WHERE user=? AND saved=1),
+            (SELECT count(*) FROM mistakes WHERE user=?),
+            (SELECT id FROM rounds WHERE user=? AND state='active')
+        FROM answers a JOIN rounds r ON r.id=a.round_id WHERE r.user=?
+    """, (user, user, user, user)).fetchone()
+    percent = f"{right/total:.0%}" if total else "—"
+    text = (
+        "👋 Welcome to Vocabulary Bot!\n\n"
+        "Send any English word to look up its meaning, or choose an activity below.\n\n"
+        f"📊 Accuracy · {percent}    ⭐ Saved · {saved}\n"
+        f"🔄 Words to review · {pending}"
+    )
+    rows = [
+        [("🎯 Resume quiz" if active else "🎯 Start quiz", "/quiz"), ("📖 Dictionary", "/words")],
+        [("🌞 Today’s word", "/today"), ("⭐ Saved words", "/saved")],
+        [("🔄 Revise mistakes", "/revise"), ("❌ My mistakes", "/mistakes")],
+        [("📊 My stats", "/stats"), ("📜 Quiz history", "/history")],
+        [("⚙️ Settings", "/settings"), ("❓ Help", "/help")],
+    ]
+    footer = [("Close menu", "close:dashboard")]
+    if active:
+        footer.insert(0, ("Cancel quiz", f"cancel:{active}"))
+    return track_screen(db, user, "dashboard", text, rows + [footer])
+
+
+def settings(db, user):
+    row = db.execute("SELECT enabled FROM members WHERE user=?", (user,)).fetchone()
+    enabled = not row or row[0]
+    status = "On" if enabled else "Paused"
+    toggle = ("Pause daily words", "notify:off") if enabled else ("Enable daily words", "notify:on")
+    return (f"⚙️ Settings\n\nDaily word · {status}\n"
+            "Delivery starts at 9 AM India time and waits while you’re busy. "
+            "Use /today anytime, even when notifications are paused."), [[toggle]]
+
+
+def course_menu():
     text = (
         "Choose your vocabulary quiz\n\n"
         "Pick a school level or an exam to practise its vocabulary. "
         "Next, choose a difficulty and match three clues to one word.\n\n"
         "Unsure where to start? Try Mixed vocabulary or take five short "
         "definition questions in Quick practice.\n\n"
-        "You can also send a word for its meaning.\n"
-        "/today · Daily word    /words · Word tools\n"
-        "/mistakes · Missed words    /revise · Review\n"
-        "/saved · Saved words    /stats · Progress\n"
-        "/history · Attempts    /quiz · Resume"
+        "Use /quiz to resume an unfinished attempt."
     )
     items = [(label, "area:" + code) for code, (label, _) in AREAS.items()]
-    items.extend([("Quick practice", "practice"), ("Close menu", "close")])
-    return text, buttons(items, width=2)
+    items.insert(1, ("⚡ Quick practice", "practice"))
+    return text, buttons(items) + [[("Main menu", "home:menu"), ("Cancel", "close")]]
 
 
 def active_controls(rid):
-    return [("Resume quiz", "/quiz"), ("Cancel quiz", f"cancel:{rid}")]
+    return [("Resume quiz", "/quiz"), ("Cancel quiz", f"cancel:{rid}"), ("Back", "/start")]
 
 
 def with_exit(message, rows):
@@ -182,6 +216,18 @@ def history(db, user):
 
 
 def handle(db, user, action):
+    if action.startswith("home:"):
+        db.execute("DELETE FROM open_operations WHERE user=? AND scope=?",
+                   (user, action.partition(":")[2]))
+        action = "/start"
+    if action == "/start":
+        return dashboard(db, user)
+    if action in ("/quiz", "/words", "/today", "/saved", "/revise", "/mistakes",
+                  "/stats", "/history", "/settings", "/help") or action.startswith("cancel:"):
+        db.execute("DELETE FROM open_operations WHERE user=? AND scope='dashboard'", (user,))
+    if action in ("notify:on", "notify:off"):
+        route(db, user, "/subscribe" if action == "notify:on" else "/stop")
+        action = "/settings"
     if action == "close" or action.startswith("close:"):
         if action.startswith("close:"):
             db.execute("DELETE FROM open_operations WHERE user=? AND scope=?",
@@ -192,7 +238,7 @@ def handle(db, user, action):
 
     message, rows = with_exit(*route(db, user, action))
     if action in ("/subscribe", "/stop"):
-        return message, rows
+        return message, scoped_close(rows, "/settings")
     if action == "/cancel":
         db.execute("DELETE FROM open_operations WHERE user=?", (user,))
     elif action.startswith("cancel:"):
@@ -210,14 +256,20 @@ def handle(db, user, action):
         return track_screen(db, user, "menu", message, rows)
     else:
         command = action.partition(" ")[0]
-        scope = "dictionary" if command.startswith("card:") or command in vocabulary.COMMANDS else command
+        scope = "dictionary" if command.startswith("card:") or command == "/words" or command in vocabulary.COMMANDS else command
         return track_screen(db, user, scope, message, rows)
     return message, scoped_close(rows, "menu")
 
 
 def scoped_close(rows, scope):
-    return [[(label, "close:"+scope if data == "close" else data)
-             for label, data in row] for row in rows]
+    result = []
+    for row in rows:
+        if row == [("Close", "close")]:
+            result.append([("Back to menu", "home:"+scope), ("Cancel", "close:"+scope)])
+        else:
+            result.append([(label, "close:"+scope if data == "close" else data)
+                           for label, data in row])
+    return result
 
 
 def track_screen(db, user, scope, message, rows):
@@ -228,6 +280,20 @@ def track_screen(db, user, scope, message, rows):
 def route(db, user, action):
     command, _, word = action.partition(" ")
     custom = None
+    if action == "/settings":
+        return settings(db, user)
+    if action == "/help":
+        return (
+            "❓ How to use Vocabulary Bot\n\n"
+            "Send a word like elegant to see its definition. Tap Save to keep it in /saved.\n\n"
+            "/quiz · Choose a course and difficulty, or resume a quiz.\n"
+            "/cancel · End your current quiz and keep submitted answers.\n"
+            "/today · Read and practise today’s word.\n"
+            "/mistakes · See missed words. Use /revise to retest them.\n"
+            "/stats · Check accuracy. Use /history for recent attempts.\n"
+            "/settings · Manage daily messages.\n"
+            "/start · Return to your dashboard."
+        ), []
     if action in ("/stop", "/subscribe"):
         enabled = int(action == "/subscribe")
         db.execute("""INSERT INTO members(user,enabled) VALUES(?,?)
@@ -267,12 +333,12 @@ def route(db, user, action):
         if row and action in ("/cancel", f"cancel:{row[0]}"):
             db.execute("UPDATE rounds SET state='cancelled' WHERE id=? AND user=? AND state='active'",
                        (row[0], user))
-            text, rows = menu()
+            text, rows = course_menu()
             return "Quiz cancelled. Your answers are saved.\n\n" + text, rows
         if row:
             return "That quiz already ended. Your current quiz is still active.", [active_controls(row[0])]
-        return menu()
-    if row and (custom or action in ("/revise", "/start", "menu")):
+        return course_menu()
+    if row and (custom or action in ("/revise", "menu")):
         return f"{row[1]} is in progress. Resume it or cancel to choose another test.", [active_controls(row[0])]
     feedback = ""
     if not row:
@@ -300,7 +366,7 @@ def route(db, user, action):
                     [("Retry", action), ("Practice", "practice")],
                     [("Back to tests", "menu"), ("Cancel", "close")]]
         else:
-            return menu()
+            return course_menu()
         rid = db.execute("INSERT INTO rounds(user,title,questions) VALUES(?,?,?) RETURNING id",
                          (user, title, json.dumps(questions))).fetchone()[0]
     else:
@@ -326,7 +392,7 @@ def route(db, user, action):
     code = title.partition(" · ")[0].lower()
     display = title.replace(code.upper(), AREAS[code][0], 1) if code in AREAS else title
     rows = [[(label, f"answer:{rid}:{pos}:{i}")] for i,label in enumerate(options)]
-    rows.append([("Cancel quiz", f"cancel:{rid}")])
+    rows.append([("Cancel quiz", f"cancel:{rid}"), ("Main menu", "/start")])
     return feedback + f"{display} · {pos+1}/{len(questions)}\n\n{clue}", rows
 
 

@@ -73,9 +73,9 @@ class QuizTests(unittest.TestCase):
         self.assertIn("Practice · ", self.act("/stats")[0])
 
     def test_course_navigation(self):
-        text, rows = self.act("/start")
+        text, rows = self.act("/quiz")
         self.assertIn("three clues", text)
-        self.assertEqual([len(row) for row in rows], [2] * 7)
+        self.assertEqual([len(row) for row in rows], [2] * 6 + [1, 2])
         courses = {data: label for row in rows for label, data in row if data.startswith("area:")}
         self.assertEqual(len(courses), 12)
         for action, label in courses.items():
@@ -97,7 +97,7 @@ class QuizTests(unittest.TestCase):
         current = self.act("practice")
         self.act(cancel)
         self.assertEqual(self.act("/quiz"), current)
-        self.assertEqual(self.act("/start")[1][0][1][1], current[1][-1][0][1])
+        self.assertEqual(self.act("/start")[1][-1][0][1], current[1][-1][0][1])
 
     @patch("vocabulary.request_data", side_effect=TimeoutError)
     def test_daily_cancel(self, _):
@@ -107,3 +107,35 @@ class QuizTests(unittest.TestCase):
         self.assertEqual(self.act(choices[-1][0][1]), daily)
         self.assertIn("0 participants", self.act("/daily_stats")[0])
         self.assertEqual(self.act("/quiz"), quiz)
+
+    def test_dashboard_navigation_and_settings(self):
+        text, rows = self.act("/start")
+        self.assertIn("Accuracy · —", text)
+        self.assertEqual([len(row) for row in rows[:5]], [2] * 5)
+        self.assertEqual({data for row in rows[:5] for _, data in row},
+                         {"/quiz", "/words", "/today", "/saved", "/revise",
+                          "/mistakes", "/stats", "/history", "/settings", "/help"})
+        _, courses = self.act(rows[0][0][1])
+        self.assertEqual(self.act(courses[-1][0][1]), (text, rows))
+        _, settings = self.act(rows[4][0][1])
+        status, settings = self.act(settings[0][0][1])
+        self.assertIn("Paused", status)
+        self.assertIn("Paused", self.act("/settings")[0])
+        self.assertIn("On", self.act(settings[0][0][1])[0])
+        _, help_rows = self.act("/help")
+        self.assertEqual(self.act(help_rows[-1][0][1]), (text, rows))
+
+    @patch("bot.practice", return_value=[["first", ["x","y"], 1], ["next", ["a","b"], 0]])
+    def test_dashboard_summary_and_resume(self, _):
+        self.db.execute("INSERT INTO cards(user, word, saved) VALUES(1, 'hello', 1)")
+        _, rows = self.act("practice")
+        self.act(rows[0][0][1])
+        text, dashboard = self.act("/start")
+        for item in ("Accuracy · 0%", "Saved · 1", "Words to review · 1"):
+            self.assertIn(item, text)
+        self.assertIn("Saved · 0", self.act("/start", 2)[0])
+        self.assertIn("Resume", dashboard[0][0][0])
+        prompt, rows = self.act(dashboard[0][0][1])
+        self.assertIn("2/2", prompt)
+        self.act(rows[0][0][1])
+        self.assertIn("Accuracy · 50%", self.act("/start")[0])
