@@ -14,7 +14,20 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
-AREAS = "es ms hs ksat toeic toefl teps sat ielts gre gmat overall".split()
+AREAS = {
+    "overall": ("Mixed vocabulary", "A mix of school and exam vocabulary"),
+    "es": ("Elementary school", "Basic everyday vocabulary"),
+    "ms": ("Middle school", "Intermediate school vocabulary"),
+    "hs": ("High school", "Advanced school vocabulary"),
+    "ksat": ("KSAT · Korean college entry", "Korean college entrance exam vocabulary"),
+    "sat": ("SAT · US college entry", "US college admissions vocabulary"),
+    "gre": ("GRE · Graduate school", "Graduate Record Examinations"),
+    "gmat": ("GMAT · Business school", "Graduate Management Admission Test"),
+    "toeic": ("TOEIC · Workplace English", "Test of English for International Communication"),
+    "toefl": ("TOEFL · Academic English", "Test of English as a Foreign Language"),
+    "ielts": ("IELTS · Study and migration", "International English Language Testing System"),
+    "teps": ("TEPS · English proficiency", "Test of English Proficiency by Seoul National University"),
+}
 LEVELS = list(map(str, range(1, 11)))
 WORDS = {
     "brief": "short in duration", "scarce": "hard to find",
@@ -88,8 +101,32 @@ def buttons(items, width=2):
 
 
 def menu():
-    return "Send a word to look it up or choose a test.\n/today · Daily word   /revise · Review mistakes\n/mistakes · Missed words   /saved · Saved words\n\n/words · Dictionary, thesaurus and rhymes\n/stats · Your progress\n/history · Recent attempts\n/quiz · Start or resume", buttons([(a.upper(), "area:"+a) for a in AREAS], 3) + [
-        [("Practice · 5 questions", "practice")]]
+    text = (
+        "Choose your vocabulary quiz\n\n"
+        "Pick a school level or an exam to practise its vocabulary. "
+        "Next, choose a difficulty and match three clues to one word.\n\n"
+        "Unsure where to start? Try Mixed vocabulary or take five short "
+        "definition questions in Quick practice.\n\n"
+        "You can also send a word for its meaning.\n"
+        "/today · Daily word    /words · Word tools\n"
+        "/mistakes · Missed words    /revise · Review\n"
+        "/saved · Saved words    /stats · Progress\n"
+        "/history · Attempts    /quiz · Resume"
+    )
+    items = [(label, "area:" + code) for code, (label, _) in AREAS.items()]
+    items.extend([("Quick practice", "practice"), ("Close menu", "close")])
+    return text, buttons(items, width=2)
+
+
+def active_controls(rid):
+    return [("Resume quiz", "/quiz"), ("Cancel quiz", f"cancel:{rid}")]
+
+
+def with_exit(message, rows):
+    # Side tools and daily quizzes never cancel a separate active round.
+    if any(data in ("close", "/today") or data.startswith("cancel:") for row in rows for _, data in row):
+        return message, rows
+    return message, rows + [[("Close", "close")]]
 
 
 def accuracy(right, total):
@@ -145,6 +182,12 @@ def history(db, user):
 
 
 def handle(db, user, action):
+    if action == "close":
+        return "Closed. Use /start for the menu or /quiz to resume.", [[("Main menu", "/start")]]
+    return with_exit(*route(db, user, action))
+
+
+def route(db, user, action):
     command, _, word = action.partition(" ")
     custom = None
     if action in ("/stop", "/subscribe"):
@@ -182,18 +225,25 @@ def handle(db, user, action):
         return history(db, user)
     row = db.execute("""SELECT id,title,questions FROM rounds
                         WHERE user=? AND state='active'""", (user,)).fetchone()
-    if action == "/cancel":
+    if action == "/cancel" or action.startswith("cancel:"):
+        if row and action in ("/cancel", f"cancel:{row[0]}"):
+            db.execute("UPDATE rounds SET state='cancelled' WHERE id=? AND user=? AND state='active'",
+                       (row[0], user))
+            text, rows = menu()
+            return "Quiz cancelled. Your answers are saved.\n\n" + text, rows
         if row:
-            db.execute("UPDATE rounds SET state='cancelled' WHERE id=?", (row[0],))
+            return "That quiz already ended. Your current quiz is still active.", [active_controls(row[0])]
         return menu()
-    if row and (custom or action == "/revise"):
-        return "Finish your quiz with /quiz or use /cancel first.", []
+    if row and (custom or action in ("/revise", "/start", "menu")):
+        return f"{row[1]} is in progress. Resume it or cancel to choose another test.", [active_controls(row[0])]
     feedback = ""
     if not row:
         parts = action.split(":")
         if len(parts) == 2 and parts[0] == "area" and parts[1] in AREAS:
-            return parts[1].upper()+" · Choose difficulty", buttons(
-                [(n, f"play:{parts[1]}:{n}") for n in LEVELS], 5)
+            label, description = AREAS[parts[1]]
+            text = f"{label}\n{description}\n\nChoose difficulty · 1 is easiest, 10 is hardest."
+            levels = buttons([(n, f"play:{parts[1]}:{n}") for n in LEVELS], 5)
+            return text, levels + [[("Back to tests", "menu"), ("Cancel", "close")]]
         if action == "/revise":
             title, questions = "Revision", learning.revision(db,user)
             if not questions:
@@ -209,7 +259,8 @@ def handle(db, user, action):
             except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
                 print("Twinword failed", type(error).__name__, flush=True)
                 return "Couldn’t load this test. Retry or use the local practice set.", [
-                    [("Retry", action), ("Practice", "practice")]]
+                    [("Retry", action), ("Practice", "practice")],
+                    [("Back to tests", "menu"), ("Cancel", "close")]]
         else:
             return menu()
         rid = db.execute("INSERT INTO rounds(user,title,questions) VALUES(?,?,?) RETURNING id",
@@ -234,8 +285,11 @@ def handle(db, user, action):
         clue, options, correct = questions[pos]
     if title not in ("Practice", "Word quiz", "Revision"):
         clue = f"Tap the word most closely related to all three clues.\n\n{clue}"
-    return (feedback + f"{title} · {pos+1}/{len(questions)}\n\n{clue}\n\n/cancel to change test",
-            buttons([(label, f"answer:{rid}:{pos}:{i}") for i,label in enumerate(options)], 1))
+    code = title.partition(" · ")[0].lower()
+    display = title.replace(code.upper(), AREAS[code][0], 1) if code in AREAS else title
+    rows = [[(label, f"answer:{rid}:{pos}:{i}")] for i,label in enumerate(options)]
+    rows.append([("Cancel quiz", f"cancel:{rid}")])
+    return feedback + f"{display} · {pos+1}/{len(questions)}\n\n{clue}", rows
 
 
 def setting(name):
@@ -273,7 +327,7 @@ def announce(db, api, now):
     day = now.date().isoformat()
     members = db.execute("SELECT user FROM members WHERE enabled=1 AND sent<? ORDER BY user", (day,))
     for user, in members:
-        message, rows = learning.today(db,user,"/today",day)
+        message, rows = with_exit(*learning.today(db,user,"/today",day))
         keyboard = [[dict(text=t,callback_data=d) for t,d in row] for row in rows]
         try:
             api("sendMessage", chat_id=user, text=message, reply_markup={"inline_keyboard":keyboard})
@@ -341,7 +395,7 @@ def main():
                 message, rows = handle(db, user, action)
             except (OSError, ValueError, KeyError, RuntimeError, TypeError) as error:
                 print("Request failed", type(error).__name__, flush=True)
-                message, rows = "Couldn’t load progress. Please retry.", []
+                message, rows = with_exit("Couldn’t load progress. Please retry.", [])
             keyboard = [[dict(text=t, callback_data=d) for t,d in row] for row in rows]
             payload = dict(chat_id=user, text=message, reply_markup={"inline_keyboard": keyboard})
             try:

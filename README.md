@@ -68,3 +68,12 @@ Word tools require no configured API key. DictionaryAPI.dev handles definitions
 first, with API Ninjas as backup. Thesaurus and rhyme requests try API Ninjas
 first, then DictionaryAPI.dev and Datamuse respectively. The fallback receives
 the same search term if the first service fails or returns no results.
+
+## Navigation
+
+/start describes the quiz choices. Choose a school level, exam or Mixed
+vocabulary, then select a difficulty from 1 (easiest) to 10 (hardest).
+Back to tests changes the selection. Cancel quiz ends that specific attempt
+and preserves submitted answers. /cancel ends the current regular quiz.
+Close dismisses a tool without affecting a quiz in progress. Cancel daily
+quiz returns to the daily word without submitting an answer.

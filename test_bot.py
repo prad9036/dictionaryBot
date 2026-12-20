@@ -71,3 +71,39 @@ class QuizTests(unittest.TestCase):
         self.assertNotIn("three clues", prompt)
         self.act(rows[0][0][1])
         self.assertIn("Practice · ", self.act("/stats")[0])
+
+    def test_course_navigation(self):
+        text, rows = self.act("/start")
+        self.assertIn("three clues", text)
+        self.assertEqual([len(row) for row in rows], [2] * 7)
+        courses = {data: label for row in rows for label, data in row if data.startswith("area:")}
+        self.assertEqual(len(courses), 12)
+        for action, label in courses.items():
+            self.assertGreater(len(label), 8)
+            prompt, levels = self.act(action)
+            self.assertIn(label, prompt)
+            self.assertIn("10 is hardest", prompt)
+            self.assertEqual(self.act(levels[-1][0][1]), (text, rows))
+            self.assertIn("Closed", self.act(levels[-1][1][1])[0])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM rounds").fetchone()[0], 0)
+
+    def test_scoped_cancel(self):
+        quiz = self.act("practice")
+        _, tools = self.act("/words")
+        self.act(tools[-1][0][1])
+        self.assertEqual(self.act("/quiz"), quiz)
+        cancel = quiz[1][-1][0][1]
+        self.assertIn("Quiz cancelled", self.act(cancel)[0])
+        current = self.act("practice")
+        self.act(cancel)
+        self.assertEqual(self.act("/quiz"), current)
+        self.assertEqual(self.act("/start")[1][0][1][1], current[1][-1][0][1])
+
+    @patch("vocabulary.request_data", side_effect=TimeoutError)
+    def test_daily_cancel(self, _):
+        quiz = self.act("practice")
+        daily = self.act("/today")
+        _, choices = self.act(daily[1][0][0][1])
+        self.assertEqual(self.act(choices[-1][0][1]), daily)
+        self.assertIn("0 participants", self.act("/daily_stats")[0])
+        self.assertEqual(self.act("/quiz"), quiz)

@@ -75,7 +75,8 @@ def today(db, user, action, day=None):
     if action.startswith("daily:") and not action.startswith(prefix):
         return "That quiz has ended. Use /today for the current word.", []
     if action == prefix+"quiz" and not row:
-        return clue, [[(w, prefix+str(i))] for i,w in enumerate(options)]
+        choices = [[(w, prefix+str(i))] for i,w in enumerate(options)]
+        return clue, choices + [[("Cancel daily quiz", "/today")]]
     if action in [prefix+str(i) for i in range(len(options))] and (not row or row[1] is None):
         db.execute("INSERT OR IGNORE INTO rounds(user,title,questions,state) VALUES(?,?,?,'pending')",
                    (user, title, json.dumps([[clue, options, correct]])))

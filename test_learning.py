@@ -58,7 +58,7 @@ class LearningTests(unittest.TestCase):
             "definitions":[{"definition":"a greeting","example":"Hello!"}]}]}]
         text, rows = self.act(bot.parse_message("hello"))
         self.assertIn("a greeting",text)
-        self.assertEqual(len(rows),4)
+        self.assertEqual(len(rows),5)
         self.act(rows[0][1][1])
         self.assertIn("hello", str(self.act("/saved")))
         self.assertIn("Hello!", self.act(rows[1][0][1])[0])
