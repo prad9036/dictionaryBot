@@ -88,3 +88,45 @@ class LearningTests(unittest.TestCase):
             _, options = bot.handle(remote,8,"/revise")
             bot.handle(remote,8,next(d for [(w,d)] in options if w=="state"))
             self.assertIn("No mistakes",bot.handle(remote,8,"/revise")[0])
+
+    @patch("bot.time.sleep")
+    @patch("vocabulary.request_data", side_effect=TimeoutError)
+    def test_defer_until_idle(self, *_):
+        send = Mock()
+        now = datetime(2026, 12, 20, 9)
+        for user in (8, 9, 10):
+            self.act("/subscribe", user)
+        _, menu = self.act("area:ms")
+        _, tools = self.act("/words")
+        self.act("practice", 9)
+        bot.announce(self.db, send, now)
+        self.assertEqual([c.kwargs["chat_id"] for c in send.call_args_list], [10])
+        self.act(tools[-1][0][1])
+        bot.announce(self.db, send, now)
+        self.assertEqual(send.call_count, 1)
+        self.act(menu[-1][-1][1])
+        self.act("/cancel", 9)
+        bot.announce(self.db, send, now)
+        bot.announce(self.db, send, now)
+        self.assertEqual([c.kwargs["chat_id"] for c in send.call_args_list], [10,8,9])
+
+    @patch("vocabulary.request_data", side_effect=TimeoutError)
+    def test_daily_quiz_and_other_screen(self, _):
+        self.act("/subscribe")
+        _, rows = self.act("/today")
+        self.act(rows[0][0][1])
+        _, stats = self.act("/stats")
+        self.act(stats[-1][0][1])
+        send = Mock()
+        bot.announce(self.db, send, datetime.now(learning.ZONE).replace(hour=10))
+        send.assert_not_called()
+
+    def test_activity_during_broadcast(self):
+        self.act("/subscribe")
+        send = Mock()
+        def prepare(*args):
+            self.act("/start")
+            return "Daily word", []
+        with patch("learning.today", side_effect=prepare):
+            bot.announce(self.db, send, datetime(2026, 12, 20, 9))
+        send.assert_not_called()

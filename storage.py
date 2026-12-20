@@ -36,6 +36,8 @@ def initialize(db):
             round_id INTEGER REFERENCES rounds(id), position INTEGER, choice INTEGER,
             correct INTEGER, answered TEXT DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY(round_id, position))""",
+        """CREATE TABLE IF NOT EXISTS open_operations(
+            user INTEGER, scope TEXT, PRIMARY KEY(user,scope))""",
         "CREATE TABLE IF NOT EXISTS members(user INTEGER PRIMARY KEY, enabled INTEGER DEFAULT 1, sent TEXT DEFAULT '')",
         "CREATE TABLE IF NOT EXISTS daily(day TEXT PRIMARY KEY, question TEXT)",
         "CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY, user INTEGER, word TEXT, saved INTEGER DEFAULT 0, UNIQUE(user,word))",

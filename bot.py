@@ -2,7 +2,7 @@ import learning
 import storage
 import vocabulary
 from datetime import datetime
-from threading import Thread
+from threading import Thread, Lock
 from urllib.error import HTTPError
 import json
 import os
@@ -182,9 +182,47 @@ def history(db, user):
 
 
 def handle(db, user, action):
-    if action == "close":
+    if action == "close" or action.startswith("close:"):
+        if action.startswith("close:"):
+            db.execute("DELETE FROM open_operations WHERE user=? AND scope=?",
+                       (user, action.partition(":")[2]))
+        else:
+            db.execute("DELETE FROM open_operations WHERE user=?", (user,))
         return "Closed. Use /start for the menu or /quiz to resume.", [[("Main menu", "/start")]]
-    return with_exit(*route(db, user, action))
+
+    message, rows = with_exit(*route(db, user, action))
+    if action in ("/subscribe", "/stop"):
+        return message, rows
+    if action == "/cancel":
+        db.execute("DELETE FROM open_operations WHERE user=?", (user,))
+    elif action.startswith("cancel:"):
+        db.execute("DELETE FROM open_operations WHERE user=? AND scope='menu'", (user,))
+    elif action == "/today" or action.startswith("daily:"):
+        if action.startswith("daily:") and action.split(":")[-1].isdigit():
+            db.execute("DELETE FROM open_operations WHERE user=? AND scope='daily'", (user,))
+        else:
+            return track_screen(db, user, "daily", message, rows)
+    elif action.startswith("answer:") or any(
+            d.startswith("cancel:") for row in rows for _, d in row):
+        # The active round itself protects the quiz, including across restarts.
+        db.execute("DELETE FROM open_operations WHERE user=? AND scope='menu'", (user,))
+    elif any(d.startswith(("area:", "play:")) for row in rows for _, d in row):
+        return track_screen(db, user, "menu", message, rows)
+    else:
+        command = action.partition(" ")[0]
+        scope = "dictionary" if command.startswith("card:") or command in vocabulary.COMMANDS else command
+        return track_screen(db, user, scope, message, rows)
+    return message, scoped_close(rows, "menu")
+
+
+def scoped_close(rows, scope):
+    return [[(label, "close:"+scope if data == "close" else data)
+             for label, data in row] for row in rows]
+
+
+def track_screen(db, user, scope, message, rows):
+    db.execute("INSERT OR IGNORE INTO open_operations(user,scope) VALUES(?,?)", (user,scope))
+    return message, scoped_close(rows, scope)
 
 
 def route(db, user, action):
@@ -321,25 +359,46 @@ def parse_message(text):
     return command+" "+argument if command in vocabulary.COMMANDS and argument else command
 
 
+# Serialize a user's replies with the last eligibility check and delivery.
+# A fixed pool keeps lock storage bounded as membership grows.
+DELIVERY_LOCKS = [Lock() for _ in range(256)]
+
+
+def delivery_lock(user):
+    return DELIVERY_LOCKS[user % len(DELIVERY_LOCKS)]
+
+
+IDLE_RECIPIENTS = """
+    SELECT m.user FROM members m WHERE m.enabled=1 AND m.sent<?
+    AND NOT EXISTS (SELECT 1 FROM rounds r WHERE r.user=m.user AND r.state IN ('active','pending'))
+    AND NOT EXISTS (SELECT 1 FROM open_operations o WHERE o.user=m.user)
+    AND NOT EXISTS (SELECT 1 FROM rounds r WHERE r.user=m.user AND r.title='Daily ' || ?1)
+"""
+
+
 def announce(db, api, now):
     if now.hour < 9:
         return
     day = now.date().isoformat()
-    members = db.execute("SELECT user FROM members WHERE enabled=1 AND sent<? ORDER BY user", (day,))
+    members = db.execute(IDLE_RECIPIENTS + " ORDER BY m.user", (day,))
     for user, in members:
         message, rows = with_exit(*learning.today(db,user,"/today",day))
+        rows = scoped_close(rows, "daily")
         keyboard = [[dict(text=t,callback_data=d) for t,d in row] for row in rows]
-        try:
-            api("sendMessage", chat_id=user, text=message, reply_markup={"inline_keyboard":keyboard})
-        except HTTPError as error:
-            if error.code == 403:
-                db.execute("UPDATE members SET enabled=0 WHERE user=?", (user,))
-            if error.code == 429:
-                break
-            continue
-        except OSError:
-            continue
-        db.execute("UPDATE members SET sent=? WHERE user=?", (day,user))
+        with delivery_lock(user):
+            if not db.execute(IDLE_RECIPIENTS + " AND m.user=?", (day,user)).fetchone():
+                continue
+            try:
+                api("sendMessage", chat_id=user, text=message, reply_markup={"inline_keyboard":keyboard})
+            except HTTPError as error:
+                if error.code == 403:
+                    db.execute("UPDATE members SET enabled=0 WHERE user=?", (user,))
+                if error.code == 429:
+                    break
+                continue
+            except OSError:
+                continue
+            db.execute("UPDATE members SET sent=? WHERE user=?", (day,user))
         time.sleep(0.05)
 
 
@@ -382,34 +441,35 @@ def main():
             if msg.get("chat", {}).get("type") != "private":
                 continue
             user = msg["chat"]["id"]
-            if callback:
-                try:
-                    api("answerCallbackQuery", callback_query_id=callback["id"])
-                except OSError:
-                    pass
-                action = callback.get("data", "")
-            else:
-                action = parse_message(msg.get("text", ""))
-            try:
-                db.execute("INSERT OR IGNORE INTO members(user) VALUES(?)", (user,))
-                message, rows = handle(db, user, action)
-            except (OSError, ValueError, KeyError, RuntimeError, TypeError) as error:
-                print("Request failed", type(error).__name__, flush=True)
-                message, rows = with_exit("Couldn’t load progress. Please retry.", [])
-            keyboard = [[dict(text=t, callback_data=d) for t,d in row] for row in rows]
-            payload = dict(chat_id=user, text=message, reply_markup={"inline_keyboard": keyboard})
-            try:
-                if callback and action.endswith(":audio") and message.startswith("https://"):
+            with delivery_lock(user):
+                if callback:
                     try:
-                        api("sendAudio", chat_id=user, audio=message)
-                    except HTTPError:
-                        api("sendMessage", chat_id=user, text="Listen · "+message)
-                elif callback and not action.startswith(("card:", "/define ")):
-                    api("editMessageText", message_id=msg["message_id"], **payload)
+                        api("answerCallbackQuery", callback_query_id=callback["id"])
+                    except OSError:
+                        pass
+                    action = callback.get("data", "")
                 else:
-                    api("sendMessage", **payload)
-            except (OSError, ValueError, KeyError) as error:
-                print("Telegram reply failed", type(error).__name__, flush=True)
+                    action = parse_message(msg.get("text", ""))
+                try:
+                    db.execute("INSERT OR IGNORE INTO members(user) VALUES(?)", (user,))
+                    message, rows = handle(db, user, action)
+                except (OSError, ValueError, KeyError, RuntimeError, TypeError) as error:
+                    print("Request failed", type(error).__name__, flush=True)
+                    message, rows = with_exit("Couldn’t load progress. Please retry.", [])
+                keyboard = [[dict(text=t, callback_data=d) for t,d in row] for row in rows]
+                payload = dict(chat_id=user, text=message, reply_markup={"inline_keyboard": keyboard})
+                try:
+                    if callback and action.endswith(":audio") and message.startswith("https://"):
+                        try:
+                            api("sendAudio", chat_id=user, audio=message)
+                        except HTTPError:
+                            api("sendMessage", chat_id=user, text="Listen · "+message)
+                    elif callback and not action.startswith(("card:", "/define ")):
+                        api("editMessageText", message_id=msg["message_id"], **payload)
+                    else:
+                        api("sendMessage", **payload)
+                except (OSError, ValueError, KeyError) as error:
+                    print("Telegram reply failed", type(error).__name__, flush=True)
 
 
 if __name__ == "__main__":

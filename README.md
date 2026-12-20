@@ -77,3 +77,12 @@ Back to tests changes the selection. Cancel quiz ends that specific attempt
 and preserves submitted answers. /cancel ends the current regular quiz.
 Close dismisses a tool without affecting a quiz in progress. Cancel daily
 quiz returns to the daily word without submitting an answer.
+
+## Quiet delivery
+
+Automatic daily messages wait while a quiz, course selector, daily activity,
+dictionary or other tool is open. These checks survive restarts. Use Close
+on each open tool, finish the quiz, or use /cancel to end the current quiz
+and clear open operations. There is no inactivity timeout. The scheduler
+retries on its next pass that day and skips days already answered. Explicit
+requests such as /today remain available throughout.
