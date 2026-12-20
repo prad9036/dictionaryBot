@@ -66,13 +66,26 @@ class LearningTests(unittest.TestCase):
         self.act(next(d for [(w,d)] in options if w != "hello"))
         self.assertIn("hello",self.act("/mistakes")[0])
 
+    def d1_query(self, request, timeout):
+        payload = json.loads(request.data)
+        rows = self.db.execute(payload["sql"], payload["params"]).fetchall()
+        return BytesIO(json.dumps({"success": True, "result": [
+            {"success": True, "results": {"rows": rows}}]}).encode())
+
+    def test_d1_perfect_practice_score(self):
+        with patch("storage.urlopen", self.d1_query):
+            db = storage.D1("account", "database", "token")
+            _, rows = bot.handle(db, 8, "practice")
+            questions = json.loads(db.execute("SELECT questions FROM rounds").fetchone()[0])
+            for _, _, correct in questions:
+                text, rows = bot.handle(db, 8, rows[correct][0][1])
+                self.assertIn("Correct!", text)
+            self.assertIn("Final score · 5/5", text)
+            self.assertIn("5/5", bot.handle(db, 8, "/history")[0])
+            self.assertIn("5/5 (100%)", bot.handle(db, 8, "/stats")[0])
+
     def test_d1_import(self):
-        def query(request, timeout):
-            payload = json.loads(request.data)
-            rows = self.db.execute(payload["sql"],payload["params"]).fetchall()
-            return BytesIO(json.dumps({"success":True,"result":[
-                {"success":True,"results":{"rows":rows}}]}).encode())
-        with tempfile.TemporaryDirectory() as folder, patch("storage.urlopen", query):
+        with tempfile.TemporaryDirectory() as folder, patch("storage.urlopen", self.d1_query):
             path = Path(folder)/"old.db"
             old = bot.connect(path)
             old.execute("INSERT INTO rounds(user,title,questions) VALUES(8,'ES · Level 1',?)",
@@ -130,3 +143,21 @@ class LearningTests(unittest.TestCase):
         with patch("learning.today", side_effect=prepare):
             bot.announce(self.db, send, datetime(2026, 12, 20, 9))
         send.assert_not_called()
+
+    def test_repair_legacy_scores(self):
+        with patch("storage.urlopen", self.d1_query):
+            db = storage.D1("account", "database", "token")
+            db.execute("DELETE FROM imports WHERE name='numeric-scores-v1'")
+            questions = [["a greeting", ["hello", "bye"], 0],
+                         ["a color", ["blue", "tree"], 0],
+                         ["an animal", ["dog", "hat"], 0]]
+            db.execute("INSERT INTO rounds(user,title,questions) VALUES(8,'Practice',?)",
+                       (json.dumps(questions),))
+            for pos, result in enumerate(["True", "False", 1]):
+                db.execute("INSERT INTO answers(round_id,position,choice,correct) VALUES(1,?,?,?)",
+                           (pos, pos % 2, result))
+            storage.initialize(db)
+            storage.initialize(db)
+            self.assertIn("2/3", bot.handle(db, 8, "/history")[0])
+            self.assertIn("2/3 (67%)", bot.handle(db, 8, "/stats")[0])
+            self.assertEqual(db.execute("SELECT word FROM mistakes"), [["blue"]])

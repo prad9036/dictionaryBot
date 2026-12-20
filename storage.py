@@ -14,7 +14,9 @@ class D1:
         self.headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
 
     def execute(self, sql, params=()):
-        body = json.dumps({"sql": sql, "params": [str(x) for x in params]}).encode()
+        # D1 accepts string parameters. SQLite sums "1" and "0", but not "True".
+        values = [str(int(x)) if isinstance(x, bool) else str(x) for x in params]
+        body = json.dumps({"sql": sql, "params": values}).encode()
         with urlopen(Request(self.url, body, self.headers), timeout=15) as response:
             data = json.load(response)
         if not data.get("success") or not data.get("result") or data["result"][0].get("success") is False:
@@ -62,6 +64,10 @@ def initialize(db):
     ]
     for sql in statements:
         db.execute(sql)
+    if not db.execute("SELECT name FROM imports WHERE name='numeric-scores-v1'").fetchone():
+        db.execute("""UPDATE answers SET correct=CASE correct WHEN 'True' THEN 1 ELSE 0 END
+                      WHERE correct IN ('True','False')""")
+        db.execute("INSERT OR IGNORE INTO imports VALUES('numeric-scores-v1')")
     return db
 
 

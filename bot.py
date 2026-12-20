@@ -312,12 +312,12 @@ def route(db, user, action):
     prefix = f"answer:{rid}:{pos}:"
     if action in [prefix+str(i) for i in range(len(options))]:
         choice = int(action[len(prefix):])
-        right = choice == correct
+        right = int(choice == correct)
         db.execute("INSERT INTO answers(round_id,position,choice,correct) VALUES(?,?,?,?)",
                    (rid, pos, choice, right))
         score += right
         pos += 1
-        feedback = "Correct!\n\n" if right else f"Correct answer · {options[correct]} · Review with /revise\n\n"
+        feedback = "Correct!\n\n" if right else f"Incorrect. The answer was {options[correct]} · Review with /revise\n\n"
         if pos == len(questions):
             return feedback + f"{title}\nFinal score · {score}/{pos}", [[("New quiz", "menu")]]
         clue, options, correct = questions[pos]
