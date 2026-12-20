@@ -92,7 +92,10 @@ def lookup(command, word):
     failed = False
     for source in sources:
         try:
-            result = format_result(request_data(source, word), kind)
+            data = request_data(source, word)
+            if kind == "dictionary" and isinstance(data, dict) and data.get("valid") is False:
+                return f"“{word}” isn’t listed in this dictionary."
+            result = format_result(data, kind)
             if result:
                 return f"{word}\n\n{result[:3800]}" + ("…" if len(result) > 3800 else "")
         except HTTPError as error:

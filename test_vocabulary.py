@@ -45,3 +45,13 @@ class WordTests(unittest.TestCase):
         self.assertEqual(first.get_header("Origin"), "https://api-ninjas.com")
         self.assertFalse(first.has_header("X-api-key"))
         self.assertIn("rel_rhy=good+time", second.full_url)
+
+    @patch("vocabulary.request_data")
+    def test_dictionary_miss_after_timeout(self, request):
+        request.side_effect = [TimeoutError(), {"definition": "", "word": "laptop", "valid": False}]
+        self.assertEqual(vocabulary.lookup("/dictionary", "laptop"),
+                         "“laptop” isn’t listed in this dictionary.")
+
+    @patch("vocabulary.request_data", side_effect=TimeoutError)
+    def test_dictionary_outage(self, request):
+        self.assertIn("Lookup unavailable", vocabulary.lookup("/define", "laptop"))
