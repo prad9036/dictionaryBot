@@ -4,3 +4,5 @@ test_*
 *.sqlite3*
 __pycache__/
 example.txt
+
+!test_vocabulary.py

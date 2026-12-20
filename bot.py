@@ -1,3 +1,4 @@
+import vocabulary
 import json
 import os
 import random
@@ -85,7 +86,7 @@ def buttons(items, width=2):
 
 
 def menu():
-    return "Choose a vocabulary test\n\n/stats · Your progress\n/history · Recent attempts\n/quiz · Start or resume", buttons([(a.upper(), "area:"+a) for a in AREAS], 3) + [
+    return "Choose a vocabulary test\n\n/words · Dictionary, thesaurus and rhymes\n/stats · Your progress\n/history · Recent attempts\n/quiz · Start or resume", buttons([(a.upper(), "area:"+a) for a in AREAS], 3) + [
         [("Practice · 5 questions", "practice")]]
 
 
@@ -142,6 +143,11 @@ def history(db, user):
 
 
 def handle(db, user, action):
+    command, _, word = action.partition(" ")
+    if command == "/words":
+        return vocabulary.HELP, []
+    if command in vocabulary.COMMANDS:
+        return vocabulary.lookup(command, word.strip()), []
     if action == "/stats":
         return stats(db, user)
     if action == "/history":
@@ -197,14 +203,21 @@ def handle(db, user, action):
             buttons([(label, f"answer:{rid}:{pos}:{i}") for i,label in enumerate(options)], 1))
 
 
-def token():
-    if os.getenv("BOT_TOKEN"):
-        return os.environ["BOT_TOKEN"]
+def setting(name):
+    if os.getenv(name):
+        return os.environ[name]
     if (ROOT / ".env").exists():
         for line in (ROOT / ".env").read_text().splitlines():
             key, _, value = line.partition("=")
-            if key.strip() == "BOT_TOKEN" and value.strip():
+            if key.strip() == name and value.strip():
                 return value.strip().strip("'\"")
+    return ""
+
+
+def token():
+    value = setting("BOT_TOKEN")
+    if value:
+        return value
     raise SystemExit("Set BOT_TOKEN in .env or the environment")
 
 
@@ -241,7 +254,10 @@ def main():
                     pass
                 action = callback.get("data", "")
             else:
-                action = msg.get("text", "").partition(" ")[0].partition("@")[0].lower()
+                command, _, argument = msg.get("text", "").partition(" ")
+                action = command.partition("@")[0].lower()
+                if action in vocabulary.COMMANDS and argument:
+                    action += " " + argument
                 if not action.startswith("/"):
                     action = "/start"
             with db:

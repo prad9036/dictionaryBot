@@ -31,3 +31,17 @@ Practice uses definitions. /stats shows quiz status counts, lifetime and
 rolling seven-day accuracy, and results by test and difficulty. Each answer
 counts once. Practice contributes to overall accuracy and has its own test
 row, but has no difficulty level.
+
+## Word tools
+
+Send /words for examples. Lookups leave the active quiz and scores unchanged.
+
+- /define hello or /dictionary hello shows definitions, examples, origin,
+  pronunciation and an audio link when available.
+- /thesaurus elegant lists synonyms and antonyms.
+- /rhyme time or /rhymes time lists rhyming words.
+
+Word tools require no configured API key. DictionaryAPI.dev handles definitions
+first, with API Ninjas as backup. Thesaurus and rhyme requests try API Ninjas
+first, then DictionaryAPI.dev and Datamuse respectively. The fallback receives
+the same search term if the first service fails or returns no results.
