@@ -1,7 +1,9 @@
 # Telegram vocabulary quiz
 
 Run one instance with Python 3.10+ and internet access. No packages are needed.
-Set BOT_TOKEN in the environment or put BOT_TOKEN=your-token in .env beside bot.py.
+Set BOT_TOKEN, CF_ACCOUNT_ID, CF_DATABASE_ID and CF_API_TOKEN in the environment
+or in .env beside bot.py. Use a dedicated Cloudflare D1 database and a token
+with D1 edit access. The host needs the Asia/Kolkata time zone database.
 Use a bot configured for polling with no active webhook.
 
 ```sh
@@ -15,9 +17,30 @@ questions. /quiz resumes an active round. /cancel saves a partial attempt and
 opens the menu. /history shows the latest ten rounds and /stats counts all
 answered questions, including practice and cancelled rounds.
 
-Keep quiz.sqlite3 on persistent storage. It contains Telegram chat IDs, question
-snapshots, answers and UTC timestamps. Protect it and .env. Stop the process
-before copying the database for backup.
+## Storage and daily delivery
+
+The bot initializes D1 at startup. For the first launch keep the old quiz.sqlite3
+beside bot.py to import its rounds and answers once. Conflicting records stop
+the import. Back up the local file and keep it and .env private. Subsequent
+writes go to D1. A D1 outage stops startup to avoid splitting the records.
+
+The polling process checks every minute from 09:00 Asia/Kolkata until midnight.
+It sends the daily card to private chat users, including users with imported
+rounds. Earlier dictionary-only users must interact once to become known.
+Use /stop to pause and /subscribe to resume. Keep one process online.
+Delivery is retried until recorded, so a crash between sending and recording
+can cause a duplicate. No past dates are broadcast.
+
+- /today reopens the word and its recall quiz. A rotating bank of 31 words
+  supplies the word, with a DictionaryAPI definition when available and a
+  built-in fallback. The first answer counts. /daily_stats shows group results.
+- /mistakes lists missed target words across quiz types. /revise retests up
+  to ten at a time with shuffled choices. A correct revision clears the word
+  until another miss. Previous scores stay intact.
+- Send a word directly for a dictionary card. Buttons play available audio,
+  show examples, origin, synonyms or antonyms, translate to Hindi via MyMemory,
+  save the word, or make a definition quiz. /saved shows up to 50 saved words.
+  Successful dictionary card lookups store the word and user ID in D1.
 
 The Twinword adapter posts area and level to the example URL and takes up to
 ten questions. The example lacks a response. The parser assumes quizlist or

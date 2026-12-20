@@ -1,4 +1,9 @@
+import learning
+import storage
 import vocabulary
+from datetime import datetime
+from threading import Thread
+from urllib.error import HTTPError
 import json
 import os
 import random
@@ -66,18 +71,15 @@ def fetch(area, level):
 
 
 def connect(path):
-    db = sqlite3.connect(path)
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS rounds(
-            id INTEGER PRIMARY KEY, user INTEGER NOT NULL, title TEXT NOT NULL,
-            questions TEXT NOT NULL, state TEXT DEFAULT 'active',
-            started TEXT DEFAULT CURRENT_TIMESTAMP);
-        CREATE UNIQUE INDEX IF NOT EXISTS current_round ON rounds(user) WHERE state='active';
-        CREATE TABLE IF NOT EXISTS answers(
-            round_id INTEGER REFERENCES rounds(id), position INTEGER, choice INTEGER,
-            correct INTEGER, answered TEXT DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY(round_id, position));
-    """)
+    return storage.initialize(sqlite3.connect(path))
+
+
+def database():
+    config = [setting(key) for key in ("CF_ACCOUNT_ID", "CF_DATABASE_ID", "CF_API_TOKEN")]
+    if not all(config):
+        raise SystemExit("Set CF_ACCOUNT_ID, CF_DATABASE_ID and CF_API_TOKEN")
+    db = storage.initialize(storage.D1(*config))
+    storage.migrate(db, ROOT / "quiz.sqlite3")
     return db
 
 
@@ -86,7 +88,7 @@ def buttons(items, width=2):
 
 
 def menu():
-    return "Choose a vocabulary test\n\n/words · Dictionary, thesaurus and rhymes\n/stats · Your progress\n/history · Recent attempts\n/quiz · Start or resume", buttons([(a.upper(), "area:"+a) for a in AREAS], 3) + [
+    return "Send a word to look it up or choose a test.\n/today · Daily word   /revise · Review mistakes\n/mistakes · Missed words   /saved · Saved words\n\n/words · Dictionary, thesaurus and rhymes\n/stats · Your progress\n/history · Recent attempts\n/quiz · Start or resume", buttons([(a.upper(), "area:"+a) for a in AREAS], 3) + [
         [("Practice · 5 questions", "practice")]]
 
 
@@ -98,11 +100,11 @@ def stats(db, user):
     states = dict(db.execute("SELECT state, count(*) FROM rounds WHERE user=? GROUP BY state",
                              (user,)))
     rows = db.execute("""
-        SELECT r.title, count(*), sum(a.correct),
+        SELECT CASE WHEN r.title LIKE 'Daily %' THEN 'Daily' ELSE r.title END, count(*), sum(a.correct),
                sum(a.answered >= datetime('now', '-7 days')),
                sum(a.correct AND a.answered >= datetime('now', '-7 days'))
         FROM rounds r JOIN answers a ON r.id=a.round_id
-        WHERE r.user=? GROUP BY r.title ORDER BY r.title
+        WHERE r.user=? GROUP BY 1 ORDER BY 1
     """, (user,))
     total = right = recent = recent_right = 0
     tests, levels = {}, {}
@@ -144,6 +146,32 @@ def history(db, user):
 
 def handle(db, user, action):
     command, _, word = action.partition(" ")
+    custom = None
+    if action in ("/stop", "/subscribe"):
+        enabled = int(action == "/subscribe")
+        db.execute("""INSERT INTO members(user,enabled) VALUES(?,?)
+                      ON CONFLICT(user) DO UPDATE SET enabled=excluded.enabled""", (user,enabled))
+        return ("Daily words enabled." if enabled else "Daily words paused. Use /subscribe to resume."), []
+    if action == "/today" or action.startswith("daily:"):
+        return learning.today(db,user,action)
+    if action == "/daily_stats":
+        day = datetime.now(learning.ZONE).date().isoformat()
+        total, right = db.execute("""SELECT count(*),coalesce(sum(correct),0) FROM answers a
+            JOIN rounds r ON a.round_id=r.id WHERE r.title=?""", ("Daily "+day,)).fetchone()
+        return f"Daily quiz · {day}\n{total} participants · {accuracy(right,total)} correct", []
+    if action == "/saved":
+        items = [(w,f"card:{cid}:open") for cid,w in db.execute(
+            "SELECT id,word FROM cards WHERE user=? AND saved=1 ORDER BY id DESC LIMIT 50", (user,))]
+        return ("Saved words" if items else "Tap Save on a dictionary entry."), buttons(items)
+    if action == "/mistakes":
+        words = [w for w, in db.execute("SELECT word FROM mistakes WHERE user=? ORDER BY answered", (user,))]
+        return ("To review · /revise\n"+", ".join(words)[:3500] if words else "No mistakes to review."), []
+    if action.startswith("card:"):
+        custom = learning.detail(db,user,action)
+        if isinstance(custom, tuple):
+            return custom
+    if command in ("/define","/dictionary") and word.strip():
+        return learning.card(db,user,word.strip())
     if command == "/words":
         return vocabulary.HELP, []
     if command in vocabulary.COMMANDS:
@@ -158,13 +186,21 @@ def handle(db, user, action):
         if row:
             db.execute("UPDATE rounds SET state='cancelled' WHERE id=?", (row[0],))
         return menu()
+    if row and (custom or action == "/revise"):
+        return "Finish your quiz with /quiz or use /cancel first.", []
     feedback = ""
     if not row:
         parts = action.split(":")
         if len(parts) == 2 and parts[0] == "area" and parts[1] in AREAS:
             return parts[1].upper()+" · Choose difficulty", buttons(
                 [(n, f"play:{parts[1]}:{n}") for n in LEVELS], 5)
-        if action == "practice":
+        if action == "/revise":
+            title, questions = "Revision", learning.revision(db,user)
+            if not questions:
+                return "No mistakes to review.", []
+        elif custom:
+            title, questions = "Word quiz", custom
+        elif action == "practice":
             title, questions = "Practice", practice()
         elif len(parts) == 3 and parts[0] == "play" and parts[1] in AREAS and parts[2] in LEVELS:
             title = f"{parts[1].upper()} · Level {parts[2]}"
@@ -176,8 +212,8 @@ def handle(db, user, action):
                     [("Retry", action), ("Practice", "practice")]]
         else:
             return menu()
-        rid = db.execute("INSERT INTO rounds(user,title,questions) VALUES(?,?,?)",
-                         (user, title, json.dumps(questions))).lastrowid
+        rid = db.execute("INSERT INTO rounds(user,title,questions) VALUES(?,?,?) RETURNING id",
+                         (user, title, json.dumps(questions))).fetchone()[0]
     else:
         rid, title, raw = row
         questions = json.loads(raw)
@@ -192,12 +228,11 @@ def handle(db, user, action):
                    (rid, pos, choice, right))
         score += right
         pos += 1
-        feedback = "Correct!\n\n" if right else f"Correct answer · {options[correct]}\n\n"
+        feedback = "Correct!\n\n" if right else f"Correct answer · {options[correct]} · Review with /revise\n\n"
         if pos == len(questions):
-            db.execute("UPDATE rounds SET state='finished' WHERE id=?", (rid,))
             return feedback + f"{title}\nFinal score · {score}/{pos}", [[("New quiz", "menu")]]
         clue, options, correct = questions[pos]
-    if title != "Practice":
+    if title not in ("Practice", "Word quiz", "Revision"):
         clue = f"Tap the word most closely related to all three clues.\n\n{clue}"
     return (feedback + f"{title} · {pos+1}/{len(questions)}\n\n{clue}\n\n/cancel to change test",
             buttons([(label, f"answer:{rid}:{pos}:{i}") for i,label in enumerate(options)], 1))
@@ -221,9 +256,54 @@ def token():
     raise SystemExit("Set BOT_TOKEN in .env or the environment")
 
 
+def parse_message(text):
+    text = text.strip()
+    if not text:
+        return "/start"
+    if not text.startswith("/"):
+        return "/define " + text
+    command, _, argument = text.partition(" ")
+    command = command.partition("@")[0].lower()
+    return command+" "+argument if command in vocabulary.COMMANDS and argument else command
+
+
+def announce(db, api, now):
+    if now.hour < 9:
+        return
+    day = now.date().isoformat()
+    members = db.execute("SELECT user FROM members WHERE enabled=1 AND sent<? ORDER BY user", (day,))
+    for user, in members:
+        message, rows = learning.today(db,user,"/today",day)
+        keyboard = [[dict(text=t,callback_data=d) for t,d in row] for row in rows]
+        try:
+            api("sendMessage", chat_id=user, text=message, reply_markup={"inline_keyboard":keyboard})
+        except HTTPError as error:
+            if error.code == 403:
+                db.execute("UPDATE members SET enabled=0 WHERE user=?", (user,))
+            if error.code == 429:
+                break
+            continue
+        except OSError:
+            continue
+        db.execute("UPDATE members SET sent=? WHERE user=?", (day,user))
+        time.sleep(0.05)
+
+
+def scheduler(db, api):
+    while True:
+        try:
+            announce(db, api, datetime.now(learning.ZONE))
+        except Exception as error:
+            print("Daily delivery failed", type(error).__name__, flush=True)
+        time.sleep(60)
+
+
 def main():
     base = "https://api.telegram.org/bot" + token() + "/"
-    db = connect(ROOT / "quiz.sqlite3")
+    try:
+        db = database()
+    except OSError as error:
+        raise SystemExit(f"Cloudflare D1 initialization failed ({type(error).__name__}). Check network and D1 credentials.") from None
 
     def api(method, **payload):
         request = Request(base + method, json.dumps(payload).encode(),
@@ -231,6 +311,7 @@ def main():
         with urlopen(request, timeout=40) as response:
             return json.load(response)["result"]
 
+    Thread(target=scheduler, args=(db,api), daemon=True).start()
     offset = 0
     while True:
         try:
@@ -254,18 +335,22 @@ def main():
                     pass
                 action = callback.get("data", "")
             else:
-                command, _, argument = msg.get("text", "").partition(" ")
-                action = command.partition("@")[0].lower()
-                if action in vocabulary.COMMANDS and argument:
-                    action += " " + argument
-                if not action.startswith("/"):
-                    action = "/start"
-            with db:
+                action = parse_message(msg.get("text", ""))
+            try:
+                db.execute("INSERT OR IGNORE INTO members(user) VALUES(?)", (user,))
                 message, rows = handle(db, user, action)
+            except (OSError, ValueError, KeyError, RuntimeError, TypeError) as error:
+                print("Request failed", type(error).__name__, flush=True)
+                message, rows = "Couldn’t load progress. Please retry.", []
             keyboard = [[dict(text=t, callback_data=d) for t,d in row] for row in rows]
             payload = dict(chat_id=user, text=message, reply_markup={"inline_keyboard": keyboard})
             try:
-                if callback:
+                if callback and action.endswith(":audio") and message.startswith("https://"):
+                    try:
+                        api("sendAudio", chat_id=user, audio=message)
+                    except HTTPError:
+                        api("sendMessage", chat_id=user, text="Listen · "+message)
+                elif callback and not action.startswith(("card:", "/define ")):
                     api("editMessageText", message_id=msg["message_id"], **payload)
                 else:
                     api("sendMessage", **payload)

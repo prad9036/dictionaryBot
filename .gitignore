@@ -6,3 +6,6 @@ __pycache__/
 example.txt
 
 !test_vocabulary.py
+
+!test_learning.py
+!test_bot.py
